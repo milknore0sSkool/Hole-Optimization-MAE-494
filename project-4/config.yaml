@@ -1,0 +1,94 @@
+# Project 4 - engine-mount bracket, SIMP topology optimization on a voxel domain.
+# All SI units (m, N, Pa, kg, s). Every modelling assumption lives here.
+# "assumption" = team modelling choice, not an external fact. Sources: docs/index.md#references.
+
+seed: 0
+
+material:            # aluminium 6061-T6, typical values (ASM Handbook Vol. 2)
+  E: 69.0e+9
+  nu: 0.33
+  rho: 2700.0
+  yield: 276.0e+6    # typical, not a design allowable (MMPDS S-basis is lower)
+
+loads:               # assumption (project brief)
+  engine_mass: 120.0 # kg, carried entirely by this bracket (conservative)
+  g_factor: 3.0      # vertical static load factor -> 3*120*9.81 = 3531.6 N downward
+  g: 9.81
+  torque: 400.0      # N*m engine torque reaction about the y axis (crankshaft parallel to y),
+                     # applied in both senses (load cases LC2 = vertical + T, LC3 = vertical - T)
+
+limits:              # assumption (project brief); optimizer form g_i <= 0
+  safety_factor: 1.5 # sigma_allow = yield / 1.5 = 184 MPa
+  disp_max: 0.5e-3   # norm of the mean translation of the engine interface, every load case
+  freq_min: 100.0    # Hz, lowest natural frequency including the engine as lumped mass
+  freq_design: 107.0 # Hz, value the optimizer constrains on the analysis mesh. Margin for voxel
+                     # discretization error: a design optimized to exactly 100 Hz on the 10 mm mesh
+                     # gave 94.8 Hz on a 5 mm mesh (ratio 1.057), so 107 = 100 x 1.057 + 1 % cushion.
+                     # Pass/fail in every table is still judged against freq_min.
+  buckling_min: 3.0  # linear buckling load factor, LC2 and LC3 prestress
+
+geometry:            # assumption: design domain x (length) by y (width) by z (height, up)
+  domain: [0.200, 0.120, 0.160]
+  pad_size: 0.040        # four square bolt pads in the base corners, clamped on the bottom face
+  pad_thickness: 0.020   # passive solid above each pad
+  interface_size: [0.080, 0.040]  # engine interface patch, centred on the top face
+  interface_thickness: 0.020      # passive solid below the patch
+
+mesh:
+  h_report: 0.010    # voxel size for principal optimizations and all reported numbers
+  h_dev: 0.020       # coarse mesh: multistart study and mesh comparison
+  h_convergence: [0.040, 0.020, 0.010, 0.0066666666666666671]
+
+simp:
+  E_min_ratio: 1.0e-9   # stiffness floor E_min/E0, keeps K nonsingular
+  x_min: 1.0e-3         # lower bound on design variables (keeps rho^q differentiable)
+  stress_q: 0.5         # stress relaxation sigma = rho^q sigma_solid (Le et al. 2010)
+  mass_knee: 0.1        # modal-mass interpolation knee, suppresses spurious void modes
+  filter_radius: 0.030  # density filter radius in metres (mesh independent)
+  eta: 0.5              # Heaviside projection threshold
+  # continuation stages: [SIMP p, projection beta, max MMA iterations]
+  # p starts at 2: at p = 1 gray designs are artificially efficient and plain MMA overshoots
+  # into an all-void state it cannot leave (observed in development, see report).
+  continuation: [[2.0, 1.0, 40], [2.5, 1.0, 30], [3.0, 1.0, 30], [3.0, 2.0, 30], [3.0, 4.0, 40], [3.0, 8.0, 100]]
+
+aggregation:
+  stress_P: 8         # p-norm exponent over all Gauss points (upper bound on the true maximum)
+  ks_freq: 50.0       # KS parameter over the lowest n_modes eigenvalue ratios
+  ks_buckling: 50.0
+  n_modes: 6
+  n_buckling_modes: 4
+
+optimizer:
+  move: 0.1           # MMA move limit (fraction of the variable range)
+  move_final: 0.03    # smaller move limit in the last (beta = 8) stage to damp oscillation
+  tol_change: 2.0e-3  # stage ends when max |dx| < tol_change and max g < tol_feas
+  tol_feas: 1.0e-3
+  tol_feas_final: 1.0e-5    # last stage: reported design must satisfy every smooth constraint to 1e-5
+  tol_change_final: 5.0e-4  # last stage: stop when max |dx| < 5e-4 and feasible
+  starts: [1.0, 0.5, 0.3]   # uniform initial design-variable values for the multistart
+
+sweep:
+  # Design-target sweep. The base design (A_base) is optimized with limits.freq_design. Each
+  # target then restarts from it with the final stages below, with and without buckling, and is
+  # re-analysed on a mesh with half the voxel size. The reported design is the lightest
+  # with-buckling candidate whose refined-mesh frequency is >= freq_min + refined_margin_hz and
+  # that passes every other check (see select() in run_all.py).
+  # Converged beta 8 designs lose about 5 % of f1 on the 5 mm mesh (convergence study case E1:
+  # 107.2 Hz -> 101.8 Hz), so targets near 106-107.5 Hz bracket the 101 Hz needed there.
+  targets: [106.0, 106.5, 107.0, 107.5]
+  refined_margin_hz: 1.0
+  # [p, beta, max iterations, move]. From studies/convergence_study.py: case E1 (beta 8, move 0.015)
+  # converged best (stationarity 0.8 %). Crisper beta 16/32 designs were up to 19 % lighter but
+  # converged worse and lost more frequency on the 5 mm mesh; we chose the converged design.
+  polish_stages: [[3.0, 8.0, 150, 0.015]]
+
+nonlinear_study:
+  # Supplementary N1 study, clearly separate from the main problem: the frequency requirement
+  # removed (e.g. a soft-mounted engine), so stress/displacement drive a slender design, then
+  # the buckling requirement tightened to see what stability costs. Main results use 3.0.
+  alpha_sweep: [10.0, 15.0, 20.0]
+
+solver:
+  # Hex8 with Wilson-Taylor incompatible modes. Plain fully-integrated hex8 shear-locks
+  # in bending (verification V2b). ANSYS SOLID185 also defaults to enhanced strain.
+  incompatible_modes: true
